@@ -1,0 +1,24 @@
+{
+  "customerPrefix": "cust",
+  "tenantId": "00000000-0000-0000-0000-000000000000",
+  "subscriptionId": "00000000-0000-0000-0000-000000000000",
+  "location": "westeurope",
+  "logicAppResourceGroup": "cust-rg-backup-we",
+  "logAnalyticsResourceGroup": "cust-rg-monitoring-we",
+  "logAnalyticsWorkspaceName": "cust-law-backup-we",
+  "recoveryServicesVaultResourceGroup": "cust-rg-backup-we",
+  "recoveryServicesVaultName": "cust-rsv-backup-we",
+  "senderAddress": "azurevmbackup@customer.example",
+  "recipientAddress": "operations@customer.example",
+  "negativeScopeTestMailbox": "admin@customer.example",
+  "reportPeriodHours": 24,
+  "reportHour": 7,
+  "reportMinute": 30,
+  "timeZone": "W. Europe Standard Time",
+  "inventoryLookbackDays": 14,
+  "inventoryStatesToExclude": [
+    "Deleted",
+    "ProtectionStopped",
+    "StoppedProtectionWithRetainData"
+  ]
+}

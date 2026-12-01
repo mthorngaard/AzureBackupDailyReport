@@ -1,0 +1,25 @@
+{
+  // Prefix used only for resources created by this kit.
+  "customerPrefix": "cust",
+  // Microsoft Entra tenant ID, not the subscription ID.
+  "tenantId": "00000000-0000-0000-0000-000000000000",
+  "subscriptionId": "00000000-0000-0000-0000-000000000000",
+  "location": "westeurope",
+  // Existing customer resources:
+  "logicAppResourceGroup": "cust-rg-backup-we",
+  "logAnalyticsResourceGroup": "cust-rg-monitoring-we",
+  "logAnalyticsWorkspaceName": "cust-law-backup-we",
+  "recoveryServicesVaultResourceGroup": "cust-rg-backup-we",
+  "recoveryServicesVaultName": "cust-rsv-backup-we",
+  // Exchange recipients:
+  "senderAddress": "azurevmbackup@customer.example",
+  "recipientAddress": "operations@customer.example",
+  "negativeScopeTestMailbox": "admin@customer.example",
+  // Optional defaults:
+  "reportPeriodHours": 24,
+  "reportHour": 7,
+  "reportMinute": 30,
+  "timeZone": "W. Europe Standard Time",
+  "inventoryLookbackDays": 14,
+  "inventoryStatesToExclude": ["Deleted","ProtectionStopped","StoppedProtectionWithRetainData"]
+}

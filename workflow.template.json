@@ -1,0 +1,354 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {},
+  "triggers": {
+    "Recurrence": {
+      "type": "Recurrence",
+      "recurrence": {
+        "frequency": "Day",
+        "interval": 1,
+        "timeZone": "__TIMEZONE__",
+        "schedule": {
+          "hours": [
+            "__HOUR__"
+          ],
+          "minutes": [
+            "__MINUTE__"
+          ]
+        }
+      }
+    }
+  },
+  "actions": {
+    "Query_Backup_Data": {
+      "type": "Http",
+      "runAfter": {},
+      "inputs": {
+        "method": "POST",
+        "uri": "__LOG_ANALYTICS_URI__",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "query": "__KQL__"
+        },
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://api.loganalytics.io"
+        }
+      }
+    },
+    "Backup_Objects": {
+      "type": "Select",
+      "runAfter": {
+        "Query_Backup_Data": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "from": "@body('Query_Backup_Data')?['tables']?[0]?['rows']",
+        "select": {
+          "SortOrder": "@item()?[0]",
+          "StatusIcon": "@item()?[1]",
+          "Status": "@item()?[2]",
+          "WorkloadType": "@item()?[3]",
+          "Server": "@item()?[4]",
+          "Instance": "@item()?[5]",
+          "BackupObject": "@item()?[6]",
+          "FullOK": "@item()?[7]",
+          "FullFailed": "@item()?[8]",
+          "LogOK": "@item()?[9]",
+          "LogFailed": "@item()?[10]",
+          "LatestSuccess": "@item()?[11]",
+          "LatestFailure": "@item()?[12]",
+          "FailureSummary": "@item()?[13]",
+          "FailureCode": "@item()?[14]",
+          "FailedJobId": "@item()?[15]",
+          "VaultJobsUrl": "@item()?[16]"
+        }
+      }
+    },
+    "Initialize_VMHtmlRows": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Backup_Objects": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "VMHtmlRows",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      }
+    },
+    "Initialize_SQLHtmlRows": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Initialize_VMHtmlRows": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "SQLHtmlRows",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      }
+    },
+    "Initialize_FailedCount": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Initialize_SQLHtmlRows": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "FailedCount",
+            "type": "integer",
+            "value": 0
+          }
+        ]
+      }
+    },
+    "Initialize_WarningCount": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Initialize_FailedCount": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "WarningCount",
+            "type": "integer",
+            "value": 0
+          }
+        ]
+      }
+    },
+    "Initialize_OkCount": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Initialize_WarningCount": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "OkCount",
+            "type": "integer",
+            "value": 0
+          }
+        ]
+      }
+    },
+    "Initialize_TotalCount": {
+      "type": "InitializeVariable",
+      "runAfter": {
+        "Initialize_OkCount": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "variables": [
+          {
+            "name": "TotalCount",
+            "type": "integer",
+            "value": 0
+          }
+        ]
+      }
+    },
+    "For_each": {
+      "type": "Foreach",
+      "foreach": "@body('Backup_Objects')",
+      "runAfter": {
+        "Initialize_TotalCount": [
+          "Succeeded"
+        ]
+      },
+      "runtimeConfiguration": {
+        "concurrency": {
+          "repetitions": 1
+        }
+      },
+      "actions": {
+        "Increment_Total": {
+          "type": "IncrementVariable",
+          "inputs": {
+            "name": "TotalCount",
+            "value": 1
+          },
+          "runAfter": {}
+        },
+        "Count_Status": {
+          "type": "Switch",
+          "expression": "@item()?['Status']",
+          "runAfter": {
+            "Increment_Total": [
+              "Succeeded"
+            ]
+          },
+          "cases": {
+            "MISSING": {
+              "case": "MISSING",
+              "actions": {
+                "Increment_MISSING": {
+                  "type": "IncrementVariable",
+                  "inputs": {
+                    "name": "FailedCount",
+                    "value": 1
+                  }
+                }
+              }
+            },
+            "FAILED": {
+              "case": "FAILED",
+              "actions": {
+                "Increment_FAILED": {
+                  "type": "IncrementVariable",
+                  "inputs": {
+                    "name": "FailedCount",
+                    "value": 1
+                  }
+                }
+              }
+            },
+            "WARNING": {
+              "case": "WARNING",
+              "actions": {
+                "Increment_WARNING": {
+                  "type": "IncrementVariable",
+                  "inputs": {
+                    "name": "WarningCount",
+                    "value": 1
+                  }
+                }
+              }
+            },
+            "OK": {
+              "case": "OK",
+              "actions": {
+                "Increment_OK": {
+                  "type": "IncrementVariable",
+                  "inputs": {
+                    "name": "OkCount",
+                    "value": 1
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "actions": {}
+          }
+        },
+        "Route_Workload": {
+          "type": "If",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@item()?['WorkloadType']",
+                  "Azure VM"
+                ]
+              }
+            ]
+          },
+          "runAfter": {
+            "Count_Status": [
+              "Succeeded"
+            ]
+          },
+          "actions": {
+            "Append_VM_Row": {
+              "type": "AppendToStringVariable",
+              "inputs": {
+                "name": "VMHtmlRows",
+                "value": "@concat('<tr>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',item()?['StatusIcon'],'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',item()?['Status'],'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\"><strong>',item()?['Server'],'</strong></td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;white-space:nowrap;\">',if(empty(item()?['LatestSuccess']),'',formatDateTime(convertFromUtc(item()?['LatestSuccess'],'W. Europe Standard Time'),'dd-MM-yyyy HH:mm')),'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',coalesce(item()?['FailureSummary'],''),if(not(empty(item()?['FailureCode'])),concat('<br><span style=\"color:#666;font-size:11px;\">',item()?['FailureCode'],'</span>'),''),'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',if(or(equals(item()?['Status'],'FAILED'),equals(item()?['Status'],'WARNING'),equals(item()?['Status'],'MISSING')),concat(if(empty(item()?['FailedJobId']),'',concat('Job ID:<br>',item()?['FailedJobId'],'<br>')),'<a href=\"',item()?['VaultJobsUrl'],'\">Open Backup Jobs</a>'),''),'</td>','</tr>')"
+              }
+            }
+          },
+          "else": {
+            "actions": {
+              "Append_SQL_Row": {
+                "type": "AppendToStringVariable",
+                "inputs": {
+                  "name": "SQLHtmlRows",
+                  "value": "@concat('<tr>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',item()?['StatusIcon'],'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',item()?['Status'],'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',item()?['Server'],'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',item()?['Instance'],'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\"><strong>',item()?['BackupObject'],'</strong></td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">Full: ',string(item()?['FullOK']),' OK / ',string(item()?['FullFailed']),' failed<br>Log: ',string(item()?['LogOK']),' OK / ',string(item()?['LogFailed']),' failed</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',coalesce(item()?['FailureSummary'],''),if(and(not(empty(item()?['LatestFailure'])),or(equals(item()?['Status'],'FAILED'),equals(item()?['Status'],'WARNING'))),concat('<br><strong>Latest failure:</strong> ',formatDateTime(convertFromUtc(item()?['LatestFailure'],'W. Europe Standard Time'),'dd-MM-yyyy HH:mm')),''),if(not(empty(item()?['FailureCode'])),concat('<br><span style=\"color:#666;font-size:11px;\">',item()?['FailureCode'],'</span>'),''),'</td>','<td style=\"padding:7px;border-bottom:1px solid #ddd;\">',if(or(equals(item()?['Status'],'FAILED'),equals(item()?['Status'],'WARNING'),equals(item()?['Status'],'MISSING')),concat(if(empty(item()?['FailedJobId']),'',concat('Job ID:<br>',item()?['FailedJobId'],'<br>')),'<a href=\"',item()?['VaultJobsUrl'],'\">Open Backup Jobs</a>'),''),'</td>','</tr>')"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "OverallStatus": {
+      "type": "Compose",
+      "runAfter": {
+        "For_each": [
+          "Succeeded"
+        ]
+      },
+      "inputs": "@if(greater(variables('FailedCount'),0),'FAILED',if(greater(variables('WarningCount'),0),'WARNING',if(equals(variables('TotalCount'),0),'NO DATA','SUCCESS')))"
+    },
+    "EmailBody": {
+      "type": "Compose",
+      "runAfter": {
+        "OverallStatus": [
+          "Succeeded"
+        ]
+      },
+      "inputs": "__EMAIL_EXPRESSION__"
+    },
+    "Send_Graph_Mail": {
+      "type": "Http",
+      "runAfter": {
+        "EmailBody": [
+          "Succeeded"
+        ]
+      },
+      "inputs": {
+        "method": "POST",
+        "uri": "__GRAPH_URI__",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "message": {
+            "subject": "@concat('Azure Backup Daily Report - ',outputs('OverallStatus'),' - ',formatDateTime(convertFromUtc(utcNow(),'W. Europe Standard Time'),'dd-MM-yyyy'))",
+            "body": {
+              "contentType": "HTML",
+              "content": "@outputs('EmailBody')"
+            },
+            "toRecipients": [
+              {
+                "emailAddress": {
+                  "address": "__RECIPIENT__"
+                }
+              }
+            ]
+          },
+          "saveToSentItems": true
+        },
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://graph.microsoft.com"
+        }
+      }
+    }
+  },
+  "outputs": {}
+}

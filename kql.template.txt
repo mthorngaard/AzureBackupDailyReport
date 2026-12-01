@@ -1,0 +1,297 @@
+let ReportPeriod = __REPORT_HOURS__h;
+let InventoryLookback = __INVENTORY_DAYS__d;
+let PortalBaseUrl = "https://portal.azure.com";
+
+let BackupJobs =
+    AddonAzureBackupJobs
+    | where TimeGenerated >= ago(ReportPeriod)
+    | where JobOperation =~ "Backup"
+    | summarize arg_max(TimeGenerated, *) by JobUniqueId
+    | extend
+        EffectiveStart = coalesce(JobStartDateTime, TimeGenerated),
+        EffectiveEnd = coalesce(JobStartDateTime + tolong(JobDurationInSecs) * 1s, TimeGenerated),
+        EffectiveStatus = case(
+            JobStatus in~ ("Completed", "Succeeded"), "Completed",
+            JobStatus in~ ("CompletedWithWarnings", "PartiallySucceeded", "Warning"), "CompletedWithWarnings",
+            JobStatus in~ ("Failed", "CompletedWithErrors"), "Failed",
+            JobStatus in~ ("InProgress", "Running"), "InProgress",
+            JobStatus
+        ),
+        VaultResourceId = iff(
+            isnotempty(ResourceId),
+            ResourceId,
+            strcat(
+                "/subscriptions/", SubscriptionId,
+                "/resourceGroups/", ResourceGroupName,
+                "/providers/Microsoft.RecoveryServices/vaults/", VaultName
+            )
+        );
+
+// -----------------------------------------------------------------------------
+// Azure VM jobs
+// -----------------------------------------------------------------------------
+let VMJobs =
+    BackupJobs
+    | where BackupManagementType in~ ("IaaSVM", "AzureIaasVM")
+    // Parts must be created in its own extend before being referenced.
+    | extend Parts = split(BackupItemUniqueId, ";")
+    | extend VMName = case(
+        isnotempty(BackupItemFriendlyName), BackupItemFriendlyName,
+        isnotempty(DatasourceFriendlyName), DatasourceFriendlyName,
+        array_length(Parts) > 4, tostring(Parts[4]),
+        BackupItemUniqueId
+    )
+    | summarize arg_max(EffectiveStart, *) by VMName
+    | extend
+        Status = case(
+            EffectiveStatus == "Failed", "FAILED",
+            EffectiveStatus == "CompletedWithWarnings", "WARNING",
+            EffectiveStatus == "Completed", "OK",
+            EffectiveStatus == "InProgress", "IN PROGRESS",
+            "UNKNOWN"
+        ),
+        StatusIcon = case(
+            EffectiveStatus == "Failed", "❌",
+            EffectiveStatus == "CompletedWithWarnings", "⚠️",
+            EffectiveStatus == "Completed", "✅",
+            EffectiveStatus == "InProgress", "ℹ️",
+            "❔"
+        ),
+        VaultJobsUrl = strcat(PortalBaseUrl, "/#resource", VaultResourceId, "/backupJobs")
+    | project
+        InventoryKey = BackupItemUniqueId,
+        SortOrder = tolong(case(
+            Status == "FAILED", 1,
+            Status == "WARNING", 2,
+            Status == "IN PROGRESS", 3,
+            Status == "UNKNOWN", 4,
+            5
+        )),
+        StatusIcon,
+        Status,
+        WorkloadType = "Azure VM",
+        Server = VMName,
+        Instance = "",
+        BackupObject = VMName,
+        FullOK = tolong(0),
+        FullFailed = tolong(0),
+        LogOK = tolong(0),
+        LogFailed = tolong(0),
+        LatestSuccess = iff(EffectiveStatus == "Completed", EffectiveEnd, datetime(null)),
+        LatestFailure = iff(EffectiveStatus == "Failed", EffectiveEnd, datetime(null)),
+        FailureSummary = iff(
+            EffectiveStatus in ("Failed", "CompletedWithWarnings"),
+            coalesce(JobFailureCode, "Backupjob completed with an error or warning"),
+            ""
+        ),
+        FailureCode = iff(
+            EffectiveStatus in ("Failed", "CompletedWithWarnings"),
+            JobFailureCode,
+            ""
+        ),
+        FailedJobId = iff(
+            EffectiveStatus in ("Failed", "CompletedWithWarnings"),
+            JobUniqueId,
+            ""
+        ),
+        VaultJobsUrl;
+
+// -----------------------------------------------------------------------------
+// SQL in Azure VM workload jobs
+// Expected BackupItemUniqueId layout:
+// region;id;compute;resource-group;server;instance;database
+// -----------------------------------------------------------------------------
+let SQLBase =
+    BackupJobs
+    | where BackupManagementType =~ "AzureWorkload"
+    // Parts must be created before Server/Instance/DB use it.
+    | extend Parts = split(BackupItemUniqueId, ";")
+    | extend
+        Server = iff(array_length(Parts) > 4, tostring(Parts[4]), ""),
+        Instance = iff(array_length(Parts) > 5, tostring(Parts[5]), ""),
+        DB = iff(array_length(Parts) > 6, tostring(Parts[6]), BackupItemUniqueId)
+    | where isnotempty(DB);
+
+let SQLSummary =
+    SQLBase
+    | summarize
+        FullOK = dcountif(JobUniqueId, JobOperationSubType =~ "Full" and EffectiveStatus == "Completed"),
+        FullFailed = dcountif(JobUniqueId, JobOperationSubType =~ "Full" and EffectiveStatus == "Failed"),
+        LogOK = dcountif(JobUniqueId, JobOperationSubType =~ "Log" and EffectiveStatus == "Completed"),
+        LogFailed = dcountif(JobUniqueId, JobOperationSubType =~ "Log" and EffectiveStatus == "Failed"),
+        OtherOK = dcountif(JobUniqueId, JobOperationSubType !in~ ("Full", "Log") and EffectiveStatus == "Completed"),
+        OtherFailed = dcountif(JobUniqueId, JobOperationSubType !in~ ("Full", "Log") and EffectiveStatus == "Failed"),
+        WarningJobs = dcountif(JobUniqueId, EffectiveStatus == "CompletedWithWarnings"),
+        LatestSuccess = maxif(EffectiveEnd, EffectiveStatus == "Completed"),
+        LatestFailure = maxif(EffectiveEnd, EffectiveStatus == "Failed"),
+        VaultResourceId = any(VaultResourceId)
+      by BackupItemUniqueId, Server, Instance, DB;
+
+let SQLFailure =
+    SQLBase
+    | where EffectiveStatus == "Failed"
+    | summarize arg_max(EffectiveEnd, *) by BackupItemUniqueId, Server, Instance, DB
+    | project
+        BackupItemUniqueId,
+        Server,
+        Instance,
+        DB,
+        FailedJobId = JobUniqueId,
+        FailureCode = JobFailureCode;
+
+let SQLJobs =
+    SQLSummary
+    | join kind=leftouter SQLFailure on BackupItemUniqueId, Server, Instance, DB
+    | extend
+        Failures = tolong(FullFailed) + tolong(LogFailed) + tolong(OtherFailed),
+        Successes = tolong(FullOK) + tolong(LogOK) + tolong(OtherOK)
+    | extend Status = case(
+        Failures == 0 and WarningJobs == 0, "OK",
+        Failures > 0 and Successes == 0, "FAILED",
+        Failures > 0 and (isnull(LatestSuccess) or LatestFailure >= LatestSuccess), "FAILED",
+        Failures > 0 and LatestSuccess > LatestFailure, "WARNING",
+        WarningJobs > 0, "WARNING",
+        "UNKNOWN"
+    )
+    | extend
+        StatusIcon = case(
+            Status == "FAILED", "❌",
+            Status == "WARNING", "⚠️",
+            Status == "OK", "✅",
+            "❔"
+        ),
+        VaultJobsUrl = strcat(PortalBaseUrl, "/#resource", VaultResourceId, "/backupJobs")
+    | project
+        InventoryKey = BackupItemUniqueId,
+        SortOrder = tolong(case(
+            Status == "FAILED", 1,
+            Status == "WARNING", 2,
+            Status == "UNKNOWN", 4,
+            5
+        )),
+        StatusIcon,
+        Status,
+        WorkloadType = "SQL database",
+        Server,
+        Instance,
+        BackupObject = DB,
+        FullOK = tolong(FullOK),
+        FullFailed = tolong(FullFailed),
+        LogOK = tolong(LogOK),
+        LogFailed = tolong(LogFailed),
+        LatestSuccess,
+        LatestFailure,
+        FailureSummary = case(
+            Status == "FAILED", strcat("Full failed: ", FullFailed, "; Log failed: ", LogFailed),
+            Status == "WARNING", strcat("Recovered after failure. Full failed: ", FullFailed, "; Log failed: ", LogFailed),
+            ""
+        ),
+        FailureCode = coalesce(FailureCode, ""),
+        FailedJobId = coalesce(FailedJobId, ""),
+        VaultJobsUrl;
+
+let Reported = union VMJobs, SQLJobs;
+let Keys = Reported
+    | where isnotempty(InventoryKey)
+    | distinct InventoryKey;
+
+// -----------------------------------------------------------------------------
+// Protected inventory used only for safe per-item MISSING detection.
+// IMPORTANT: Some AddonAzureBackupProtectedInstance records are aggregate/container
+// records with ProtectedInstanceCount > 1 and an empty BackupItemUniqueId. They are
+// not individual protected workloads and MUST NOT generate a MISSING row.
+// -----------------------------------------------------------------------------
+let Inventory =
+    AddonAzureBackupProtectedInstance
+    | where TimeGenerated >= ago(InventoryLookback)
+    | where isnotempty(BackupItemUniqueId)
+    | summarize arg_max(TimeGenerated, *) by BackupItemUniqueId
+    | where ProtectedInstanceCount > 0
+    | where State !in~ (__EXCLUDED_STATES__)
+    // Parts must be created before the parsed fields use it.
+    | extend Parts = split(BackupItemUniqueId, ";")
+    | extend
+        WorkloadType = case(
+            BackupManagementType in~ ("IaaSVM", "AzureIaasVM"), "Azure VM",
+            BackupManagementType =~ "AzureWorkload", "SQL database",
+            "Other"
+        ),
+        Server = iff(array_length(Parts) > 4, tostring(Parts[4]), BackupItemUniqueId),
+        Instance = iff(
+            BackupManagementType =~ "AzureWorkload" and array_length(Parts) > 5,
+            tostring(Parts[5]),
+            ""
+        ),
+        BackupObject = case(
+            BackupManagementType =~ "AzureWorkload" and array_length(Parts) > 6, tostring(Parts[6]),
+            array_length(Parts) > 4, tostring(Parts[4]),
+            BackupItemUniqueId
+        ),
+        VaultResourceId = iff(
+            isnotempty(ResourceId),
+            ResourceId,
+            strcat(
+                "/subscriptions/", SubscriptionId,
+                "/resourceGroups/", ResourceGroupName,
+                "/providers/Microsoft.RecoveryServices/vaults/", VaultName
+            )
+        )
+    | where WorkloadType in ("Azure VM", "SQL database")
+    | project
+        InventoryKey = BackupItemUniqueId,
+        WorkloadType,
+        Server,
+        Instance,
+        BackupObject,
+        InventoryState = State,
+        VaultJobsUrl = strcat(PortalBaseUrl, "/#resource", VaultResourceId, "/backupJobs");
+
+let Missing =
+    Inventory
+    | join kind=leftanti Keys on InventoryKey
+    | project
+        SortOrder = tolong(0),
+        StatusIcon = "❌",
+        Status = "MISSING",
+        WorkloadType,
+        Server,
+        Instance,
+        BackupObject,
+        FullOK = tolong(0),
+        FullFailed = tolong(0),
+        LogOK = tolong(0),
+        LogFailed = tolong(0),
+        LatestSuccess = datetime(null),
+        LatestFailure = datetime(null),
+        FailureSummary = strcat(
+            "No backup job found in the last ",
+            tostring(toint(ReportPeriod / 1h)),
+            " hours. Inventory state: ",
+            InventoryState
+        ),
+        FailureCode = "MissingBackupJob",
+        FailedJobId = "",
+        VaultJobsUrl;
+
+// Keep this final projection/order stable because workflow.template.json maps the
+// returned row array by ordinal position.
+union Reported, Missing
+| project
+    SortOrder,
+    StatusIcon,
+    Status,
+    WorkloadType,
+    Server,
+    Instance,
+    BackupObject,
+    FullOK,
+    FullFailed,
+    LogOK,
+    LogFailed,
+    LatestSuccess,
+    LatestFailure,
+    FailureSummary,
+    FailureCode,
+    FailedJobId,
+    VaultJobsUrl
+| order by SortOrder asc, WorkloadType asc, Server asc, Instance asc, BackupObject asc
