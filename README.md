@@ -2,6 +2,8 @@
 
 Generic, reusable deployment kit for Azure VM and SQL in Azure VM backup reporting.
 
+The step-by-step customer deployment guide is in [GUIDE.md](GUIDE.md). A printable copy is [Azure_Backup_Daily_Report_v2.1.0_Customer_Deployment_Guide.pdf](Azure_Backup_Daily_Report_v2.1.0_Customer_Deployment_Guide.pdf).
+
 ## Existing customer resources required
 - Azure subscription and target resource group
 - Recovery Services Vault with configured backup workloads
